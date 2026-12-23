@@ -4,6 +4,6 @@
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "d1_databases": [
-    { "binding": "DB", "database_name": "cuscus-db", "database_id": "GANTI_DENGAN_DATABASE_ID" }
+    { "binding": "DB", "database_name": "cuscus-db", "database_id": "1a920244-8faa-4fa6-ae01-814a450b7d04" }
   ]
 }

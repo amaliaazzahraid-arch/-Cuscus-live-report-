@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Dasbor Admin CUSCUS</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#f6f5fa;color:#221f2e;font-size:14px;line-height:1.45;padding-bottom:30px}
+[hidden]{display:none!important}
+header{position:sticky;top:0;z-index:2;background:#221f2e;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+main{max-width:760px;margin:0 auto;padding:12px}
+.card{background:#fff;border:1px solid #e6e3ef;border-radius:14px;padding:13px;margin-bottom:10px}
+input{width:100%;padding:11px;border:1px solid #d9d5e6;border-radius:10px;font:inherit;margin-bottom:10px}
+button{font:700 13px system-ui;border:1px solid #221f2e;background:#fff;color:#221f2e;border-radius:10px;padding:8px 12px}
+button.on{background:#221f2e;color:#fff}
+.row{display:flex;gap:6px;margin-bottom:10px}.row button{flex:1;padding:9px 4px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.stats div{background:#fff;border:1px solid #e6e3ef;border-radius:12px;padding:10px}.stats b{display:block;font-size:22px}
+.muted{color:#6f6b80;font-size:12.5px}.red{color:#c8322b}.green{color:#178a5b}
+.bar{height:8px;background:#ece9f5;border-radius:9px;margin:8px 0;overflow:hidden}.bar i{display:block;height:100%;background:#7a4fd6}
+a{color:#6a3fc9;word-break:break-all}
+</style>
+</head>
+<body>
+<header><b>CUSCUS · Admin</b><span><button id="reload" hidden>↻</button> <button id="out" hidden>Keluar</button></span></header>
+<main>
+  <form id="login" class="card" hidden>
+    <h2>Login Admin</h2><p class="muted" id="err" style="margin:6px 0 10px"></p>
+    <input id="email" type="email" placeholder="Email admin" autocomplete="username" required>
+    <input id="pass" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button class="on">Masuk</button>
+  </form>
+  <section id="app" hidden>
+    <div class="stats" id="stats"></div>
+    <div class="row" id="tabs"><button data-t="creator" class="on">Creator</button><button data-t="late">Terlambat</button><button data-t="report">Report</button></div>
+    <input id="q" placeholder="Cari username creator…">
+    <div id="list"></div>
+    <button id="csv">Unduh CSV (tab ini)</button>
+    <p class="muted" style="margin-top:10px">Tambah creator atau paket tetap lewat <a href="./">aplikasi utama</a>.</p>
+  </section>
+</main>
+<script>
+const URL_ = 'https://wqnlnzxddaxymtxfkcve.supabase.co';
+const KEY = 'sb_publishable_PDPxF3nEZvFpmDepyIqCEg_XJY5GZnH';
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const link = (u, t) => /^https?:\/\//i.test(u || '') ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t || u)}</a>` : esc(u);
+const tgl = v => v ? new Date(String(v).length === 10 ? v + 'T00:00' : v).toLocaleDateString('id-ID', {day:'numeric', month:'short', year:'numeric'}) : '-';
+let token = sessionStorage.getItem('cuscus.admin') || '', D = null, tab = 'creator', table = [];
+
+function show(){ $('#login').hidden = !!token; $('#app').hidden = !token; $('#out').hidden = $('#reload').hidden = !token; }
+function logout(msg){ token = ''; D = null; sessionStorage.removeItem('cuscus.admin'); $('#list').textContent = $('#stats').textContent = ''; $('#err').textContent = msg || ''; show(); }
+async function all(name){
+  let out = [];
+  for (let from = 0; ; from += 1000){
+    const r = await fetch(`${URL_}/rest/v1/${name}?select=*`, {headers:{apikey:KEY, Authorization:'Bearer ' + token, Range:`${from}-${from + 999}`}});
+    if (r.status === 401) { logout('Sesi habis, silakan login lagi.'); throw new Error('401'); }
+    if (!r.ok) throw new Error('Gagal membaca ' + name + ' (' + r.status + ')');
+    const rows = await r.json(); out = out.concat(rows);
+    if (rows.length < 1000) return out;
+  }
+}
+async function load(){
+  $('#list').innerHTML = '<p class="muted">Memuat…</p>';
+  try {
+    const [creators, packs, sessions, reports, files, coop] = await Promise.all(['creators','task_packages','live_sessions','reports','report_files','creator_cooperation'].map(all));
+    const now = new Date(), late = [];
+    const C = creators.map(c => ({...c, done:0, total:0, late:0, packs:[], coop:coop.find(x => x.creator_id === c.id)}));
+    for (const p of packs){
+      const c = C.find(x => x.id === p.creator_id); if (!c) continue;
+      let done = 0, total = 0;
+      const addLate = (when, what) => { late.push({user:c.username, pack:p.name, when, what}); c.late++; };
+      if (p.kind === 'video'){
+        const got = new Set(reports.filter(r => r.package_id === p.id && r.report_type === 'video').map(r => r.video_no));
+        total = Math.max(p.session_count || 0, got.size); done = got.size;
+        const dl = p.upload_deadline || p.end_date;
+        if (dl && done < total && now > new Date(dl + 'T23:59')) addLate(new Date(dl + 'T23:59'), (total - done) + ' video belum dikirim');
+      } else {
+        const own = sessions.filter(s => s.package_id === p.id);
+        total = own.length;
+        for (const s of own){
+          if (reports.some(r => r.live_session_id === s.id)) { done++; continue; }
+          const start = new Date(s.session_date + 'T' + String(s.start_time || '23:59').slice(0, 5));
+          if (now > new Date(+start + (s.duration_minutes || 60) * 60000)) addLate(start, 'LIVE sesi ' + s.sequence_no + ' belum report');
+        }
+      }
+      c.done += done; c.total += total; c.packs.push({name:p.name, done, total});
+    }
+    const R = reports.map(r => ({user:(C.find(c => c.id === r.creator_id) || {}).username || '?', pack:(packs.find(p => p.id === r.package_id) || {}).name || '-',
+      type:r.report_type === 'video' ? 'Video ' + r.video_no : 'LIVE', platform:r.platform, url:r.url, at:r.submitted_at, notes:r.notes,
+      files:files.filter(f => f.report_id === r.id).map(f => URL_ + '/storage/v1/object/public/report-files/' + String(f.storage_path).split('/').map(encodeURIComponent).join('/'))})).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    D = {C:C.sort((a, b) => b.late - a.late || a.username.localeCompare(b.username)), late:late.sort((a, b) => a.when - b.when), R};
+    const total = C.reduce((n, c) => n + c.total, 0), done = C.reduce((n, c) => n + c.done, 0);
+    $('#stats').innerHTML = [['Creator', C.filter(c => c.is_active !== false).length], ['Paket', packs.length], ['Tugas', total], ['Selesai', done], ['Belum', total - done], ['Terlambat', late.length]]
+      .map(([k, v]) => `<div><b class="${k === 'Terlambat' && v ? 'red' : ''}">${v}</b><span class="muted">${k}</span></div>`).join('');
+    render();
+  } catch (e) { if (token) $('#list').innerHTML = `<p class="red">${esc(e.message)}</p>`; }
+}
+function render(){
+  if (!D) return;
+  const q = $('#q').value.trim().toLowerCase().replace(/^@/, ''), match = u => String(u).toLowerCase().includes(q);
+  let html = '';
+  if (tab === 'creator'){
+    const L = D.C.filter(c => match(c.username));
+    table = [['Creator','Selesai','Total','Terlambat','Mulai','Akhir','Produk','SOW','PIC'], ...L.map(c => [c.username, c.done, c.total, c.late, c.coop?.start_date, c.coop?.end_date, c.coop?.products, c.coop?.sow, (c.coop?.pics || []).join('; ')])];
+    html = L.map(c => `<div class="card"><b>@${esc(c.username)}</b> ${c.is_active === false ? '<span class="muted">(nonaktif)</span>' : ''} ${c.late ? `<span class="red">· ${c.late} terlambat</span>` : ''}
+      <div class="bar"><i style="width:${c.total ? Math.round(c.done / c.total * 100) : 0}%"></i></div><div class="muted">${c.done} dari ${c.total} tugas selesai</div>
+      ${c.packs.map(p => `<div class="muted">• ${esc(p.name)}: ${p.done}/${p.total}</div>`).join('')}
+      ${c.coop ? `<div class="muted" style="margin-top:6px">Kerja sama ${tgl(c.coop.start_date)} – ${tgl(c.coop.end_date)}<br>Produk: ${esc(c.coop.products)}<br>SOW: ${esc(c.coop.sow)}<br>PIC: ${esc((c.coop.pics || []).join(', '))}</div>` : ''}</div>`).join('');
+  } else if (tab === 'late'){
+    const L = D.late.filter(x => match(x.user));
+    table = [['Creator','Paket','Jadwal','Keterangan'], ...L.map(x => [x.user, x.pack, x.when.toLocaleString('id-ID'), x.what])];
+    html = L.map(x => `<div class="card"><b>@${esc(x.user)}</b><div class="red">${esc(x.what)}</div><div class="muted">${esc(x.pack)} · ${x.when.toLocaleString('id-ID')}</div></div>`).join('');
+  } else {
+    const L = D.R.filter(r => match(r.user));
+    table = [['Creator','Paket','Jenis','Platform','Link','Dikirim','Catatan'], ...L.map(r => [r.user, r.pack, r.type, r.platform, r.url, r.at, r.notes])];
+    html = L.map(r => `<div class="card"><b>@${esc(r.user)}</b> <span class="muted">${esc(r.type)} · ${esc(r.platform)} · ${tgl(r.at)}</span><div class="muted">${esc(r.pack)}</div>${link(r.url)}
+      ${r.notes ? `<div class="muted">${esc(r.notes)}</div>` : ''}${r.files.map((f, i) => '<div>' + link(f, 'Screenshot ' + (i + 1)) + '</div>').join('')}</div>`).join('');
+  }
+  $('#list').innerHTML = html || '<div class="card muted">Tidak ada data.</div>';
+}
+$('#login').onsubmit = async e => {
+  e.preventDefault(); $('#err').textContent = 'Memeriksa…';
+  try {
+    const r = await fetch(URL_ + '/auth/v1/token?grant_type=password', {method:'POST', headers:{apikey:KEY, 'Content-Type':'application/json'}, body:JSON.stringify({email:$('#email').value.trim(), password:$('#pass').value})});
+    const d = await r.json();
+    if (!d.access_token) throw new Error('Email atau password salah.');
+    token = d.access_token; sessionStorage.setItem('cuscus.admin', token); $('#pass').value = ''; $('#err').textContent = ''; show(); load();
+  } catch (err) { $('#err').textContent = err.message; }
+};
+$('#tabs').onclick = e => { const t = e.target.dataset.t; if (!t) return; tab = t; document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t)); render(); };
+$('#q').oninput = render;
+$('#reload').onclick = load;
+$('#out').onclick = () => logout();
+$('#csv').onclick = () => {
+  const cell = v => '"' + String(v ?? '').replace(/^([=+\-@])/, "'$1").replace(/"/g, '""') + '"';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + table.map(r => r.map(cell).join(',')).join('\n')], {type:'text/csv'}));
+  a.download = 'cuscus-' + tab + '.csv'; a.click();
+};
+show(); if (token) load();
+</script>
+</body>
+</html>

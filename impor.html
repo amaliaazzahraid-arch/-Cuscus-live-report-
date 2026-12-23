@@ -1,0 +1,67 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Impor data lama CUSCUS</title>
+<body style="font-family:system-ui;padding:20px;max-width:560px;margin:auto">
+<h3>Impor data lama ke D1</h3>
+<p>Login admin dulu di <a href="admin.html">dasbor admin</a>, lalu pilih file <b>cuscus-lama.json</b>.</p>
+<input type="file" id="f" accept=".json"><pre id="log" style="white-space:pre-wrap"></pre>
+<script>
+const log = t => document.getElementById('log').textContent += t + '\n';
+async function api(path, method, body) {
+  const headers = { Authorization: 'Bearer ' + localStorage.getItem('cuscus.token') };
+  if (body && !(body instanceof FormData)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
+  const r = await fetch('/api/' + path, { method, headers, body });
+  const d = await r.json();
+  if (!r.ok && r.status !== 409) throw new Error(d.error);
+  return d;
+}
+const clean = v => String(v || '').replace(/[<>"'`\\]/g, '');
+const slug = v => String(v).replace(/[^\w.-]/g, '-').slice(0, 50);
+document.getElementById('f').onchange = async e => {
+  try {
+    const old = JSON.parse(await e.target.files[0].text());
+    const byName = async () => new Map((await api('data')).creators.map(c => [c.username.toLowerCase(), c.id]));
+    let ids = await byName();
+    for (const c of old.creators || []) if (!ids.has(c.username.toLowerCase())) await api('creators', 'POST', { username: clean(c.username) });
+    ids = await byName();
+    for (const c of old.creators || []) {
+      const k = c.cooperation, id = ids.get(c.username.toLowerCase());
+      if (k && id) await api('cooperation/' + id, 'PUT', k);
+    }
+    for (const p of old.packages || []) {
+      try {
+        const c = (old.creators || []).find(x => x.id === p.creatorId);
+        const creatorId = c && ids.get(c.username.toLowerCase());
+        if (!creatorId) { log('Lewati (creator tidak ada): ' + p.name); continue; }
+        const id = 'imp-' + slug(c.username) + '-' + slug(p.id);
+        const base = { id, creatorId, name: clean(p.name), start: p.start || '', end: p.end || '' };
+        if (p.kind === 'video') {
+          await api('packages', 'POST', { ...base, kind: 'video', platforms: p.platforms, videoCount: p.videos.length });
+          for (let i = 0; i < p.videos.length; i++) for (const d of p.videos[i].deliverables) if (d.url)
+            await api('reports/video', 'POST', { packageId: id, videoNo: i + 1, platform: d.platform, url: d.url, submittedAt: d.submittedAt });
+        } else {
+          await api('packages', 'POST', { ...base, kind: 'live', type: p.type, durationMinutes: p.durationMinutes,
+            sessions: p.sessions.map((s, i) => ({ id: id + '-s' + i, date: s.date, time: s.time })) });
+          for (let i = 0; i < p.sessions.length; i++) {
+            const r = p.sessions[i].report;
+            if (!r || !r.url) continue;
+            const f = new FormData();
+            f.set('sessionId', id + '-s' + i);
+            for (const k of ['url', 'start', 'end', 'notes', 'submittedAt']) f.set(k, r[k] || '');
+            if (String(r.screenshot).startsWith('data:')) {
+              let blob = await (await fetch(r.screenshot)).blob();
+              const img = await createImageBitmap(blob), k = Math.min(1, 1200 / Math.max(img.width, img.height));
+              const cv = document.createElement('canvas'); cv.width = img.width * k; cv.height = img.height * k;
+              cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+              blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.8));
+              f.set('proof', blob, 'bukti.jpg');
+            }
+            await api('reports/live', 'POST', f);
+          }
+        }
+        log('OK: ' + p.name);
+      } catch (err) { log('GAGAL ' + p.name + ': ' + err.message); }
+    }
+    log('Selesai.');
+  } catch (err) { log('Gagal: ' + err.message); }
+};
+</script>
